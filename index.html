@@ -59,6 +59,12 @@ h1{font-size:18px;font-weight:700;margin:0;letter-spacing:.02em}
 .brow .rm{font-family:var(--mono);font-size:12px;color:var(--muted)}
 .brow input{min-width:0;border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:8px;padding:6px 10px;font-family:var(--mono);font-size:14px}
 #bcats{display:flex;flex-direction:column;gap:8px}
+.sechead{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+.sechead h2{margin:0}
+.searchbtn{display:inline-flex;align-items:center;gap:4px}
+.searchbar{margin-bottom:8px}
+.searchbar input{width:100%;min-width:0;border:1px solid var(--line);background:var(--surface);color:var(--fg);border-radius:9px;padding:9px 12px;font:inherit;font-size:14px}
+.qinfo{font-size:12px;color:var(--muted);margin-bottom:4px}
 .btitle{font-size:15px;font-weight:500}
 .bhint{font-size:12px;color:var(--muted);margin-top:-4px}
 .bsub{font-size:12px;color:var(--muted);padding-top:6px;border-top:1px solid var(--line);margin-top:4px}
@@ -170,7 +176,14 @@ section h2{font-size:13px;font-weight:500;color:var(--muted);margin:0 0 10px;let
   </section>
 
   <section>
-    <h2>明细</h2>
+    <div class="sechead">
+      <h2>明细</h2>
+      <button type="button" class="link searchbtn" id="searchBtn" aria-expanded="false"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><span>搜索</span></button>
+    </div>
+    <div class="searchbar" id="searchBar" hidden>
+      <input id="q" type="search" inputmode="search" autocomplete="off" aria-label="搜索明细" placeholder="备注、金额或日期，如 午餐 / 12.5 / 06/10">
+    </div>
+    <div class="qinfo" id="qInfo" hidden></div>
     <div id="list"><div class="empty">正在读取账本…</div></div>
   </section>
 
@@ -227,6 +240,7 @@ function localStore(){
     async update(id,fields){ const d=load(); const i=d.entries.findIndex(x=>x.id===id); if(i<0){ const err=new Error("not found"); err.code="not_found"; throw err; } d.entries[i]={...d.entries[i],...fields,id}; save(d); emit(); },
     async remove(id){ const d=load(); d.entries=d.entries.filter(x=>x.id!==id); save(d); emit(); },
     async setBudget(key,total,cats){ const d=load(); d.budgets=d.budgets||{}; d.budgets[key]={total,cats}; save(d); },
+    all(){ return load().entries; },
     dump(){ return load(); },
     replace(d){ save(d); emit(); }
   };
@@ -245,6 +259,33 @@ function setType(t){
   $("tOut").setAttribute("aria-pressed",t==="out"); $("tIn").setAttribute("aria-pressed",t==="in");
   renderChips();
 }
+/* ---------- search ---------- */
+let searchOpen = false;
+const MAX_HITS = 200;
+const currentQuery = () => searchOpen ? $("q").value.trim() : "";
+// 空格分开的每个关键字都要符合：备注、分类、金额、日期（多种写法）
+function searchTokens(q){ return q.toLowerCase().split(/\s+/).map(t=>t.replace(/^rm(?=[\d.,]|$)/,"")).filter(Boolean); }
+function haystack(e){
+  const [y,m,d]=e.date.split("-"); const mm=String(+m), dd=String(+d);
+  const amt=(e.amount/100).toFixed(2);
+  const amtComma=(e.amount/100).toLocaleString("en-MY",{minimumFractionDigits:2,maximumFractionDigits:2});
+  return [e.note||"", e.cat||"", amt, amtComma, `${y}-${m}-${d}`, `${d}/${m}/${y}`, `${dd}/${mm}/${y}`, `${d}/${m}`, `${dd}/${mm}`, `${mm}月`, `${dd}日`].join("|").toLowerCase();
+}
+function searchHits(q){
+  const toks=searchTokens(q); if(!toks.length) return [];
+  return store.all().filter(e=>{ const h=haystack(e); return toks.every(t=>h.includes(t)); })
+    .sort((a,b)=> a.date<b.date?1 : a.date>b.date?-1 : (b.created||0)-(a.created||0));
+}
+function setSearch(open){
+  searchOpen=open;
+  $("searchBar").hidden=!open; $("searchBtn").setAttribute("aria-expanded",open);
+  $("searchBtn").querySelector("span").textContent=open?"关闭":"搜索";
+  if(open) $("q").focus(); else $("q").value="";
+  render();
+}
+$("searchBtn").onclick=()=>setSearch(!searchOpen);
+$("q").oninput=()=>render();
+
 function render(){
   $("mlabel").textContent = `${ym.y} 年 ${ym.m} 月`;
   const out = entries.filter(e=>e.type==="out").reduce((s,e)=>s+e.amount,0);
@@ -293,14 +334,28 @@ function render(){
 
   // list
   const list=$("list"); list.innerHTML="";
-  if(!entries.length){ list.innerHTML=`<div class="empty">这个月还没有记录。<br>在上面输入金额，点「记一笔」就好。</div>`; return; }
-  const days={}; entries.forEach(e=>(days[e.date]=days[e.date]||[]).push(e));
+  const q=currentQuery(), searching=!!q;
+  let listItems=entries, info="";
+  if(searching){
+    const hits=searchHits(q);
+    const sOut=hits.filter(e=>e.type==="out").reduce((a,e)=>a+e.amount,0);
+    const sIn=hits.filter(e=>e.type==="in").reduce((a,e)=>a+e.amount,0);
+    info=`所有月份中找到 ${hits.length} 笔`+(hits.length?` · 支出 ${money(sOut)} · 收入 ${money(sIn)}`:"")+(hits.length>MAX_HITS?`（只显示最新 ${MAX_HITS} 笔，请加关键字缩小范围）`:"");
+    listItems=hits.slice(0,MAX_HITS);
+  }
+  $("qInfo").textContent=info; $("qInfo").hidden=!info;
+  if(!listItems.length){
+    if(searching){ const em=document.createElement("div"); em.className="empty"; em.textContent=`没有找到符合「${q}」的明细`; list.appendChild(em); }
+    else list.innerHTML=`<div class="empty">这个月还没有记录。<br>在上面输入金额，点「记一笔」就好。</div>`;
+    return;
+  }
+  const days={}; listItems.forEach(e=>(days[e.date]=days[e.date]||[]).push(e));
   Object.keys(days).sort().reverse().forEach(d=>{
     const items=days[d].sort((a,b)=>(b.created||0)-(a.created||0));
     const dOut=items.filter(e=>e.type==="out").reduce((s,e)=>s+e.amount,0);
     const box=document.createElement("div"); box.className="day";
     const wk="日一二三四五六"[new Date(d+"T00:00").getDay()];
-    box.innerHTML=`<div class="dayhead"><span class="num">${d.slice(8)}/${d.slice(5,7)} 周${wk}</span><span class="num">${dOut?"支出 "+money(dOut):""}</span></div>`;
+    box.innerHTML=`<div class="dayhead"><span class="num">${d.slice(8)}/${d.slice(5,7)}${searching?"/"+d.slice(0,4):""} 周${wk}</span><span class="num">${dOut?"支出 "+money(dOut):""}</span></div>`;
     items.forEach(e=>{
       const it=document.createElement("div"); it.className="item";
       it.innerHTML=`<span class="tag"></span><span class="note"></span><span class="right"><span class="num ${e.type}"></span><button class="edit" type="button">编辑</button><button class="del" type="button">删除</button></span>`;
@@ -398,7 +453,7 @@ $("form").onsubmit=async ev=>{
       await store.update(id,{type:e.type,amount:e.amount,cat:e.cat,note:e.note,date:e.date,updated:Date.now()});
       exitEdit();
       const [y,m]=e.date.split("-").map(Number);
-      if(y!==ym.y||m!==ym.m){ ym={y,m}; openBudget(false); watch(); }
+      if(!currentQuery()&&(y!==ym.y||m!==ym.m)){ ym={y,m}; openBudget(false); watch(); }
       showMsg("已保存修改");
     }catch(err){
       if(err&&err.code==="not_found"){ exitEdit(); showMsg("找不到这笔记录，可能已经被删除。"); }
@@ -410,7 +465,7 @@ $("form").onsubmit=async ev=>{
     await store.add(e);
     $("amount").value=""; $("note").value="";
     const [y,m]=e.date.split("-").map(Number);
-    if(y!==ym.y||m!==ym.m){ ym={y,m}; watch(); }
+    if(!currentQuery()&&(y!==ym.y||m!==ym.m)){ ym={y,m}; watch(); }
     showMsg(`已记下 ${e.cat} ${money(amount)}`);
   }catch(err){
     showMsg(err&&err.code==="quota_exceeded"?"账本已满，请删除一些旧记录。":"没有保存成功，请再试一次。");
